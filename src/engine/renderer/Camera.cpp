@@ -271,14 +271,15 @@ Vec2f Camera::visibleWorldSize() const
 // Bounding rectangle of the projected map, padded so unit sprites (drawn above
 // their tiles) stay on screen at the edges. The margin is configured in screen
 // pixels (see setMapBoundsMargin) so it stays constant on screen at any zoom.
-// Symmetric padding never moves small-map centering.
+// Symmetric padding never moves small-map centering. X and Y are independent:
+// sprites overhang a tile vertically far more than horizontally.
 Rectf Camera::paddedBounds() const
 {
     const float z = std::max(m_zoom, 0.0001f) * m_renderScale;
-    const float pad = m_boundsMarginPixels / z;
-    return {m_boundsMin.x - pad, m_boundsMin.y - pad,
-            m_boundsMax.x - m_boundsMin.x + 2.f * pad,
-            m_boundsMax.y - m_boundsMin.y + 2.f * pad};
+    const Vec2f pad = m_boundsMarginPixels / z;
+    return {m_boundsMin.x - pad.x, m_boundsMin.y - pad.y,
+            m_boundsMax.x - m_boundsMin.x + 2.f * pad.x,
+            m_boundsMax.y - m_boundsMin.y + 2.f * pad.y};
 }
 
 Camera::PanAxes Camera::getPanAxes() const
@@ -410,9 +411,9 @@ void Camera::setEdgePanSpeed(float s)
     m_edgePanSpeed = std::max(0.f, s);
 }
 
-void Camera::setMapBoundsMargin(float p)
+void Camera::setMapBoundsMargin(Vec2f p)
 {
-    m_boundsMarginPixels = std::max(0.f, p);
+    m_boundsMarginPixels = Vec2f{std::max(0.f, p.x), std::max(0.f, p.y)};
 }
 
 bool Camera::isTileInsideMap(Vec2i tile) const

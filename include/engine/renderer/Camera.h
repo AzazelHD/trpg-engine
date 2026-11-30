@@ -134,8 +134,8 @@ public:
     void setFollowDuration(float seconds);
     void setFollowEasing(FollowEasing easing);
     void setEdgePanSpeed(float pixelsPerSecond);
-    void setMapBoundsMargin(float screenPixels);
-    float getMapBoundsMargin() const { return m_boundsMarginPixels; }
+    void setMapBoundsMargin(Vec2f screenPixels);
+    Vec2f getMapBoundsMargin() const { return m_boundsMarginPixels; }
 
     // Extra world-space height the map's art reaches above its tile anchors:
     // raised/stacked tiles draw their surface `elevation` above the anchor and
@@ -182,7 +182,7 @@ private:
     FollowEasing m_followEasing = FollowEasing::EaseOut;
 
     float m_edgePanSpeed = 300.f;
-    float m_boundsMarginPixels = 256.f;
+    Vec2f m_boundsMarginPixels{256.f, 256.f};
     float m_boundsTopExtra = 0.f;
 
     // SINGLE SOURCE OF TRUTH

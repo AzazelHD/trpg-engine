@@ -46,6 +46,11 @@ The engine must stay gameplay-agnostic. Game-specific rules, scene behavior, AI,
 - `Color`, `FColor`: 8-bit and float RGBA color types shared by every renderer/UI API.
 - `Aligment.h`: `HorizontalAlign` / `VerticalAlign` enums (filename spelling is historical).
 
+Camera margin migration: `setMapBoundsMargin` now takes `Vec2f` screen pixels
+and `getMapBoundsMargin` returns `Vec2f`. Replace a scalar margin `p` with
+`Vec2f{p, p}` to retain the previous symmetric behavior; the axes can now be
+configured independently.
+
 ### Scene and state flow (`include/engine/scene`, `include/engine/statemachine`)
 
 - `Scene`: base lifecycle contract (`onEnter`, `handleInput`, `update`, `render`, `onExit`).
