@@ -228,6 +228,6 @@ Checkpoint: Engine exposes reusable anchored text-block layout; consumers no lon
 
 ## Documentation
 
-- [x] Add engine component responsibility documentation (`ARCHITECTURE.md`)
+- [x] Add engine component responsibility documentation ([architecture](docs/architecture/ARCHITECTURE.md))
 - [x] Refresh development plan to match current SDL3-based implementation
 - [ ] Add automated docs check/update step to keep TODO/PLAN/docs aligned

@@ -12,7 +12,8 @@
 //   - Poll SDL events each frame.
 //   - Maintain current key state (held down).
 //   - Accumulate key press, release, and repeat events per frame.
-//   - Expose clean query API: isKeyDown, isKeyPressed, isKeyReleased.
+//   - Track held mouse buttons and their per-frame release events.
+//   - Expose clean query API for key and mouse-button state.
 //
 // Design notes:
 //   - Events are accumulated during pollEvents() into dedicated arrays.
@@ -66,6 +67,8 @@ public:
 
     // True while a mouse button is held (button: 1=left, 2=middle, 3=right).
     bool isMouseButtonDown(int button) const;
+    // True only on the frame a mouse button is released (buttons 1-32).
+    bool isMouseButtonReleased(int button) const;
 
 private:
     // ── Constructor (private for singleton) ──────────────────────────────
@@ -74,6 +77,7 @@ private:
 
     // ── Constants ──────────────────────────────────────────────────────────
     static constexpr int MAX_KEYS = 512; // covers all SDL scancodes.
+    static constexpr int MAX_MOUSE_BUTTONS = 32;
 
     // ── Key state arrays ──────────────────────────────────────────────────
 
@@ -92,6 +96,7 @@ private:
     // ── Mouse state ───────────────────────────────────────────────────────
     Vec2f m_mousePosition = {0.0f, 0.0f};
     uint32_t m_mouseButtons = 0; // bitmask of currently held buttons
+    uint32_t m_releasedMouseButtons = 0; // buttons released during the current frame
 
     // ── Internal helpers ──────────────────────────────────────────────────
     static int keyCodeToScancode(KeyCode key);

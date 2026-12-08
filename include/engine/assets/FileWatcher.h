@@ -47,14 +47,24 @@ private:
         std::filesystem::path path;
         bool isDirectory = false;
         bool recursive = false;
-        std::chrono::steady_clock::time_point lastNotification{};
         std::unordered_map<std::filesystem::path, std::filesystem::file_time_type> fileTimestamps;
-        std::unordered_map<std::filesystem::path, std::chrono::steady_clock::time_point> fileLastNotifications;
+        struct PendingChange
+        {
+            ChangeType type;
+            std::chrono::steady_clock::time_point lastObservedChange;
+        };
+        std::unordered_map<std::filesystem::path, PendingChange> pendingChanges;
     };
 
     // Snapshot helpers — populate fileTimestamps from disk.
-    void snapshotFile(WatchEntry &entry) const;
-    void snapshotDirectory(WatchEntry &entry) const;
+    bool snapshotFile(WatchEntry &entry) const;
+    bool snapshotDirectory(WatchEntry &entry) const;
+
+    void recordChange(
+        WatchEntry &entry,
+        const std::filesystem::path &path,
+        ChangeType type,
+        std::chrono::steady_clock::time_point now);
 
     // Poll helpers — compare current disk state against snapshots and fire callback.
     void pollFileEntry(

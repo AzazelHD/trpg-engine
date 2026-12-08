@@ -1,0 +1,17 @@
+{
+  "width": 2, "height": 1, "tilewidth": 16, "tileheight": 16,
+  "orientation": "isometric", "class":"World",
+  "properties":[{"name":"note","type":"string","value":"hello"}],
+  "layers": [
+    {"name":"encoded", "type":"tilelayer", "width":2, "height":1,
+     "encoding":"base64", "compression":"zlib", "data":"eJxjZACDBgAAkACC"},
+    {"name":"nested", "type":"group", "class":"Region", "properties":[{"name":"enabled","type":"bool","value":true}], "layers":[
+      {"name":"objects", "type":"objectgroup", "objects":[{"id":1,"class":"marker","gid":2147483649,"width":12,"height":8,"rotation":45,"visible":false,"properties":[{"name":"weight","type":"int","value":7}]}]},
+      {"name":"backdrop","type":"imagelayer","image":"images/back.png"}
+    ]},
+    {"name":"gzip","type":"tilelayer","width":1,"height":1,"encoding":"base64","compression":"gzip","data":"H4sIAAAAAAAA/2NiYBAAAPMH+pYEAAAA"},
+    {"name":"plain","type":"tilelayer","width":1,"height":1,"encoding":"base64","data":"AQAAIA=="},
+    {"name":"csv","type":"tilelayer","width":1,"height":1,"encoding":"csv","data":[268435457]}
+  ],
+  "tilesets":[{"firstgid":1,"source":"advanced.tsx"}]
+}

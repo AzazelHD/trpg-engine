@@ -37,6 +37,7 @@ Window::Window(const char *title, int w, int h, VSyncMode vsync)
 // [x] Destructor: SDL_DestroyRenderer + SDL_DestroyWindow.
 Window::~Window()
 {
+    m_renderer = Renderer{};
     if (m_sdlRenderer)
     {
         SDL_DestroyRenderer(m_sdlRenderer);

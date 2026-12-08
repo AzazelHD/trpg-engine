@@ -65,8 +65,9 @@ public:
 
     // Interpolated/fractional tile position (e.g. movement animation between
     // two tiles). The projection is linear, so the Vec2i overload extends
-    // directly; no rotation is applied to fractional input.
+    // directly and applies the same logical rotation to fractional input.
     Vec2f tileToScreen(Vec2f tilePos) const;
+    // Invalid or out-of-range transforms log a warning and return {0, 0}.
     Vec2i screenToTile(Vec2f screenPos) const;
     Recti isoSpaceRectToScreen(Rectf isoRect) const;
 
@@ -77,7 +78,8 @@ public:
 
     // Control
     void pan(Vec2f delta);
-    void setOffset(Vec2f offset) { m_offset = offset; }
+    // Non-finite offsets and pan deltas are ignored.
+    void setOffset(Vec2f offset);
     void follow(Vec2f cursorScreenPos, float edgeThreshold, Vec2f screenSize, float dt);
     void trackTarget(Vec2f targetIsoPos, Vec2f screenSize, float dt);
 
@@ -117,14 +119,17 @@ public:
     PanAxes getPanAxes() const;
 
     // Zoom
-    void setZoom(float zoom) { m_zoom = zoom; }
+    // Finite zoom values are clamped to [0.25, 4.0]; non-finite values are ignored.
+    void setZoom(float zoom);
     void setZoom(float zoom, Vec2f focalScreenPos);
     void zoomIn(float amount, Vec2f focalScreenPos);
     void zoomOut(float amount, Vec2f focalScreenPos);
 
     // Config
-    void setViewportSize(Vec2f screenSize) { m_viewportSize = screenSize; }
-    void setRenderScale(float scale) { m_renderScale = std::max(scale, 0.0001f); }
+    // Viewport dimensions must be finite and non-negative; zero clears that axis.
+    void setViewportSize(Vec2f screenSize);
+    // Finite values are clamped to at least 0.0001; non-finite values are ignored.
+    void setRenderScale(float scale);
     void setTileSize(int tileW, int tileH);
 
     void setRotation(Rotation rotation);

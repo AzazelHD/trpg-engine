@@ -25,6 +25,7 @@ bool Input::pollEvents()
     std::memset(m_releasedThisFrame, 0, sizeof(m_releasedThisFrame));
     std::memset(m_repeatedThisFrame, 0, sizeof(m_repeatedThisFrame));
     std::memset(m_consumedThisFrame, 0, sizeof(m_consumedThisFrame));
+    m_releasedMouseButtons = 0;
 
     bool quitRequested = false;
     SDL_Event event;
@@ -72,11 +73,30 @@ bool Input::pollEvents()
             break;
 
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            m_mouseButtons |= (1 << (event.button.button - 1));
+            if (event.button.button >= 1 && event.button.button <= MAX_MOUSE_BUTTONS)
+                m_mouseButtons |= std::uint32_t{1} << (event.button.button - 1);
             break;
 
         case SDL_EVENT_MOUSE_BUTTON_UP:
-            m_mouseButtons &= ~(1 << (event.button.button - 1));
+            if (event.button.button >= 1 && event.button.button <= MAX_MOUSE_BUTTONS)
+            {
+                const std::uint32_t buttonMask = std::uint32_t{1} << (event.button.button - 1);
+                m_mouseButtons &= ~buttonMask;
+                m_releasedMouseButtons |= buttonMask;
+            }
+            break;
+
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            for (int scancode = 0; scancode < MAX_KEYS; ++scancode)
+            {
+                if (m_currentKeys[scancode])
+                {
+                    m_currentKeys[scancode] = false;
+                    m_releasedThisFrame[scancode] = true;
+                }
+            }
+            m_releasedMouseButtons |= m_mouseButtons;
+            m_mouseButtons = 0;
             break;
         }
     }
@@ -130,27 +150,16 @@ Vec2f Input::getMousePosition() const
 
 bool Input::isMouseButtonDown(int button) const
 {
-    if (button <= 0)
+    if (button < 1 || button > MAX_MOUSE_BUTTONS)
         return false;
+    return (m_mouseButtons & (std::uint32_t{1} << (button - 1))) != 0;
+}
 
-    Uint32 mask = 0;
-
-    switch (button)
-    {
-    case 1:
-        mask = SDL_BUTTON_LMASK;
-        break;
-    case 2:
-        mask = SDL_BUTTON_MMASK;
-        break;
-    case 3:
-        mask = SDL_BUTTON_RMASK;
-        break;
-    default:
+bool Input::isMouseButtonReleased(int button) const
+{
+    if (button < 1 || button > MAX_MOUSE_BUTTONS)
         return false;
-    }
-
-    return (m_mouseButtons & mask) != 0;
+    return (m_releasedMouseButtons & (std::uint32_t{1} << (button - 1))) != 0;
 }
 
 // ── Internal Helpers ─────────────────────────────────────────────────────────

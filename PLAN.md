@@ -12,66 +12,13 @@ This plan covers only `engine/`:
 - Private implementation: `src/engine/`
 - Build and package contracts: `CMakeLists.txt`, install/export targets
 
-Gameplay and content behavior belongs to `game_1/` and is tracked in `game_1/PLAN.md`.
+Gameplay and content behavior belongs to `game_1/` and is tracked in the
+game_1 [roadmap](../game_1/docs/project/ROADMAP.md).
 
 ## Current Architecture Ownership
 
-### Core runtime (`core/`)
-
-- `App`: fixed-step loop ownership, scene stack entrypoint, and global accessors (`Renderer`, `Window`, scene stack)
-- `Window`: SDL window + renderer lifecycle and presentation configuration
-- `Timer`: frame delta/fixed-step time source
-- `Log`: runtime diagnostics macros/helpers
-
-### Input (`input/`)
-
-- `Input`: singleton event polling and key transition queries
-- `KeyCode` / `GamepadCode`: engine-level input vocabulary
-
-### Math (`math/`)
-
-- `Vec2`, `Rect`, `MathUtils`: geometry primitives and helper math used by all systems
-
-### Rendering (`renderer/`)
-
-- `Renderer`: SDL abstraction and pass model (`beginLogicalPass` / `endLogicalPass`); textured draws take a per-draw tint + `BlendMode{None, Blend, Add, Mod}`. Text rendering and measurement share resolution-aware font scaling, with an optional scale factor for dynamic font sizing and consistent layout measurements.
-- `Camera`: tile/screen transforms, tracking, clamping, zoom, rotation
-- `Texture`, `Font`, `FontManager`: graphics and text assets
-- `SpriteBatch`, `TileLayer`: batched sprite and tile layer rendering utilities (`SpriteBatch` forwards per-command tint/blend)
-- `DebugRenderer`: optional debug overlays in world space
-
-### Scene and flow (`scene/`, `statemachine/`)
-
-- `Scene`: minimal lifecycle interface for game-owned scenes
-- `StateMachine<T>`: deferred push/pop/replace stack orchestration
-
-### UI primitives and layout (`ui/`)
-
-- Focus and widget primitives: `Button`, `Slider`, `TextLabel`, `MenuPanel`
-- Settings/menu controls: `ButtonControl`, `SliderControl`, `ValueControl`
-- Layout helpers: `HorizontalLayout`, `VerticalLayout`, `Insets`, `FocusGroup`
-- Text layout: `TextWrap` (word-wrap to a max width) and `TextBlock` (measure / anchored-origin / render for stacked wrapped text rows, grown away from a chosen edge via nine-way anchors)
-
-### Data/content pipeline (`data/`)
-
-- `TileMapData`: runtime map model (tilesets, layers, objects, properties)
-- `TiledJsonLoader`: Tiled JSON to runtime data conversion
-- `PropertyId` / `PropertyRegistry` / `TileClass`: map metadata conventions
-
-### Hot reload utilities (`assets/`)
-
-- `FileWatcher`: polling-based change detection with debounce
-- `HotReloadBus`: thread-safe publish/subscribe change event dispatch
-
-### Effects (`effects/`)
-
-- `ScreenTransition`: reusable fade/wipe transitions for scene flow
-
-### Animation (`animation/`)
-
-- `Tween<T>`: fixed-duration single-value interpolation with easing
-- `TimedState`: one-shot duration state (exit-time leaf, `progress()`)
-- `Animator`: named animation states + trigger / exit-time transitions (`AnimationState` playback interface)
+See the engine [architecture reference](docs/architecture/ARCHITECTURE.md)
+for authoritative module ownership and public API responsibilities.
 
 ## Milestone Status
 

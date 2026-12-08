@@ -4,6 +4,8 @@
 
 #include <cmath>
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 
 // =============================================================================
 // Internal safety utilities
@@ -11,7 +13,7 @@
 
 static inline float safeInv(float v)
 {
-    return (std::fabs(v) < 1e-6f) ? 1e-6f : v;
+    return (std::fabs(v) < 1e-6f) ? 1e6f : 1.f / v;
 }
 
 static inline float clamp01(float v)
@@ -89,7 +91,7 @@ Vec2i Camera::unrotateTile(Vec2i r) const
     case Rotation::R180:
         return {w - 1 - r.x, h - 1 - r.y};
     case Rotation::R270:
-        return {h - 1 - r.y, w - 1 - r.x};
+        return {w - 1 - r.y, r.x};
     }
     return r;
 }
@@ -126,7 +128,28 @@ Vec2f Camera::tileToScreen(Vec2i tilePos) const
 
 Vec2f Camera::tileToScreen(Vec2f tilePos) const
 {
-    Vec2f iso = tileToIso(tilePos, m_tileW, m_tileH);
+    Vec2f rotated = tilePos;
+    const int w = static_cast<int>(m_mapBounds.w);
+    const int h = static_cast<int>(m_mapBounds.h);
+    if (w > 0 && h > 0)
+    {
+        switch (m_rotation)
+        {
+        case Rotation::R0:
+            break;
+        case Rotation::R90:
+            rotated = {h - 1.f - tilePos.y, tilePos.x};
+            break;
+        case Rotation::R180:
+            rotated = {w - 1.f - tilePos.x, h - 1.f - tilePos.y};
+            break;
+        case Rotation::R270:
+            rotated = {tilePos.y, w - 1.f - tilePos.x};
+            break;
+        }
+    }
+
+    Vec2f iso = tileToIso(rotated, m_tileW, m_tileH);
 
     const float z = m_zoom * m_renderScale;
     return {
@@ -136,13 +159,75 @@ Vec2f Camera::tileToScreen(Vec2f tilePos) const
 
 Vec2i Camera::screenToTile(Vec2f screenPos) const
 {
-    float invZoom = safeInv(m_zoom * m_renderScale);
+    const float scale = m_zoom * m_renderScale;
+    if (!std::isfinite(screenPos.x) || !std::isfinite(screenPos.y) ||
+        !std::isfinite(scale) || scale <= 0.f)
+    {
+        LOG_WARN("Camera", "Ignoring invalid screen-to-tile transform input");
+        return {};
+    }
 
     Vec2f iso{
-        screenPos.x * invZoom + m_offset.x,
-        screenPos.y * invZoom + m_offset.y};
+        screenPos.x / scale + m_offset.x,
+        screenPos.y / scale + m_offset.y};
+    if (!std::isfinite(iso.x) || !std::isfinite(iso.y))
+    {
+        LOG_WARN("Camera", "Ignoring overflowing screen-to-tile transform");
+        return {};
+    }
 
-    return unrotateTile(isoToTile(iso, m_tileW, m_tileH));
+    const float halfW = m_tileW * 0.5f;
+    const float halfH = m_tileH * 0.5f;
+    const float tileX = (iso.x / halfW + iso.y / halfH) * 0.5f;
+    const float tileY = (iso.y / halfH - iso.x / halfW) * 0.5f;
+    const double roundedX = std::round(static_cast<double>(tileX));
+    const double roundedY = std::round(static_cast<double>(tileY));
+    if (!std::isfinite(roundedX) || !std::isfinite(roundedY) ||
+        roundedX < std::numeric_limits<int>::lowest() ||
+        roundedX > std::numeric_limits<int>::max() ||
+        roundedY < std::numeric_limits<int>::lowest() ||
+        roundedY > std::numeric_limits<int>::max())
+    {
+        LOG_WARN("Camera", "Ignoring out-of-range screen-to-tile result");
+        return {};
+    }
+
+    std::int64_t tileXInt = static_cast<int>(roundedX);
+    std::int64_t tileYInt = static_cast<int>(roundedY);
+    const std::int64_t width = static_cast<std::int64_t>(m_mapBounds.w);
+    const std::int64_t height = static_cast<std::int64_t>(m_mapBounds.h);
+    if (width > 0 && height > 0)
+    {
+        const std::int64_t rotatedX = tileXInt;
+        const std::int64_t rotatedY = tileYInt;
+        switch (m_rotation)
+        {
+        case Rotation::R0:
+            break;
+        case Rotation::R90:
+            tileXInt = rotatedY;
+            tileYInt = height - 1 - rotatedX;
+            break;
+        case Rotation::R180:
+            tileXInt = width - 1 - rotatedX;
+            tileYInt = height - 1 - rotatedY;
+            break;
+        case Rotation::R270:
+            tileXInt = width - 1 - rotatedY;
+            tileYInt = rotatedX;
+            break;
+        }
+    }
+
+    if (tileXInt < std::numeric_limits<int>::lowest() ||
+        tileXInt > std::numeric_limits<int>::max() ||
+        tileYInt < std::numeric_limits<int>::lowest() ||
+        tileYInt > std::numeric_limits<int>::max())
+    {
+        LOG_WARN("Camera", "Ignoring out-of-range unrotated tile coordinate");
+        return {};
+    }
+    return {static_cast<int>(tileXInt), static_cast<int>(tileYInt)};
 }
 
 Recti Camera::isoSpaceRectToScreen(Rectf r) const
@@ -161,13 +246,31 @@ Recti Camera::isoSpaceRectToScreen(Rectf r) const
 
 void Camera::pan(Vec2f d)
 {
+    if (!std::isfinite(d.x) || !std::isfinite(d.y))
+    {
+        LOG_WARN("Camera", "Ignoring non-finite pan delta");
+        return;
+    }
     m_offset += d;
     clampToBounds();
 }
 
+void Camera::setOffset(Vec2f offset)
+{
+    if (!std::isfinite(offset.x) || !std::isfinite(offset.y))
+    {
+        LOG_WARN("Camera", "Ignoring non-finite offset");
+        return;
+    }
+    m_offset = offset;
+}
+
 void Camera::follow(Vec2f cursor, float threshold, Vec2f size, float dt)
 {
-    if (threshold <= 0.f || dt <= 0.f || size.x <= 0.f || size.y <= 0.f)
+    if (!std::isfinite(cursor.x) || !std::isfinite(cursor.y) ||
+        !std::isfinite(threshold) || !std::isfinite(size.x) ||
+        !std::isfinite(size.y) || !std::isfinite(dt) ||
+        threshold <= 0.f || dt <= 0.f || size.x <= 0.f || size.y <= 0.f)
         return;
 
     Vec2f dir{0.f, 0.f};
@@ -196,7 +299,9 @@ void Camera::follow(Vec2f cursor, float threshold, Vec2f size, float dt)
 
 void Camera::trackTarget(Vec2f target, Vec2f screenSize, float dt)
 {
-    if (dt <= 0.f)
+    if (!std::isfinite(target.x) || !std::isfinite(target.y) ||
+        !std::isfinite(screenSize.x) || !std::isfinite(screenSize.y) ||
+        !std::isfinite(dt) || screenSize.x < 0.f || screenSize.y < 0.f || dt <= 0.f)
         return;
 
     float z = std::max(m_zoom, 0.0001f) * m_renderScale;
@@ -254,6 +359,11 @@ void Camera::rebuildBoundsCache()
 
 void Camera::setMapBoundsTopExtra(float worldUnits)
 {
+    if (!std::isfinite(worldUnits))
+    {
+        LOG_WARN("Camera", "Ignoring non-finite map bounds extension");
+        return;
+    }
     const float clamped = std::max(worldUnits, 0.f);
     if (clamped == m_boundsTopExtra)
         return;
@@ -318,8 +428,24 @@ void Camera::clampToBounds(SmallMapFit fit)
 // Zoom
 // =============================================================================
 
+void Camera::setZoom(float zoom)
+{
+    if (!std::isfinite(zoom))
+    {
+        LOG_WARN("Camera", "Ignoring non-finite zoom");
+        return;
+    }
+    m_zoom = std::clamp(zoom, 0.25f, 4.0f);
+}
+
 void Camera::setZoom(float zoom, Vec2f focalScreenPos)
 {
+    if (!std::isfinite(zoom) || !std::isfinite(focalScreenPos.x) ||
+        !std::isfinite(focalScreenPos.y))
+    {
+        LOG_WARN("Camera", "Ignoring non-finite focal zoom input");
+        return;
+    }
     zoom = std::clamp(zoom, 0.25f, 4.0f);
 
     const float oldZoom = std::max(m_zoom, 0.001f);
@@ -398,6 +524,11 @@ void Camera::rotateCCW()
 
 void Camera::setFollowDuration(float s)
 {
+    if (!std::isfinite(s))
+    {
+        LOG_WARN("Camera", "Ignoring non-finite follow duration");
+        return;
+    }
     m_followDuration = std::max(s, 0.01f);
 }
 
@@ -408,12 +539,43 @@ void Camera::setFollowEasing(FollowEasing e)
 
 void Camera::setEdgePanSpeed(float s)
 {
+    if (!std::isfinite(s))
+    {
+        LOG_WARN("Camera", "Ignoring non-finite edge pan speed");
+        return;
+    }
     m_edgePanSpeed = std::max(0.f, s);
 }
 
 void Camera::setMapBoundsMargin(Vec2f p)
 {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y))
+    {
+        LOG_WARN("Camera", "Ignoring non-finite map bounds margin");
+        return;
+    }
     m_boundsMarginPixels = Vec2f{std::max(0.f, p.x), std::max(0.f, p.y)};
+}
+
+void Camera::setViewportSize(Vec2f screenSize)
+{
+    if (!std::isfinite(screenSize.x) || !std::isfinite(screenSize.y) ||
+        screenSize.x < 0.f || screenSize.y < 0.f)
+    {
+        LOG_WARN("Camera", "Ignoring invalid viewport dimensions");
+        return;
+    }
+    m_viewportSize = screenSize;
+}
+
+void Camera::setRenderScale(float scale)
+{
+    if (!std::isfinite(scale))
+    {
+        LOG_WARN("Camera", "Ignoring non-finite render scale");
+        return;
+    }
+    m_renderScale = std::max(scale, 0.0001f);
 }
 
 bool Camera::isTileInsideMap(Vec2i tile) const

@@ -12,6 +12,7 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
+#include <cmath>
 #include <stdexcept>
 #include <memory>
 #include <string>
@@ -27,6 +28,7 @@ namespace
     Window *s_window = nullptr;
     StateMachine<Scene> *s_sceneStack = nullptr;
     App *s_app = nullptr;
+    bool s_appConstructionInProgress = false;
 
     // Manual cap target for each preset, in seconds-per-frame. 0 means
     // "no manual cap" (VSync preset — Window's vsync paces it instead).
@@ -113,64 +115,91 @@ App::App(const char *title, int width, int height, SceneFactory initialSceneFact
          float fixedStepSeconds, FrameRatePreset frameRatePreset, WindowConfigFactory windowConfigFactory)
     : m_fixedStep(fixedStepSeconds), m_frameRatePreset(frameRatePreset), m_targetFrameSeconds(targetFrameSecondsForPreset(frameRatePreset))
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
+    if (!std::isfinite(m_fixedStep) || m_fixedStep <= 0.0f)
+        throw std::invalid_argument("App fixed timestep must be finite and greater than zero");
+
+    if (s_app != nullptr || s_appConstructionInProgress)
+        throw std::logic_error("Only one App instance may be active at a time");
+
+    s_appConstructionInProgress = true;
+    bool sdlInitialized = false;
+    bool ttfInitialized = false;
+
+    try
     {
-        throw std::runtime_error(
-            std::string("SDL_Init failed: ") + SDL_GetError());
-    }
+        if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
+            throw std::runtime_error(std::string("SDL_Init failed: ") + SDL_GetError());
+        sdlInitialized = true;
 
-    if (!TTF_Init())
-    {
-        SDL_Quit(); // clean up SDL before throwing
-        throw std::runtime_error(
-            std::string("TTF_Init failed: ") + SDL_GetError());
-    }
+        if (!TTF_Init())
+            throw std::runtime_error(std::string("TTF_Init failed: ") + SDL_GetError());
+        ttfInitialized = true;
 
-    // SDL video is guaranteed live at this point, so it's now safe for game
-    // code to query desktop/display info (e.g. native monitor resolution
-    // via SettingsManager) when building its startup config.
-    const WindowStartupConfig windowConfig = windowConfigFactory ? windowConfigFactory() : WindowStartupConfig{};
+        // SDL video is guaranteed live at this point, so it's now safe for game
+        // code to query desktop/display info (e.g. native monitor resolution
+        // via SettingsManager) when building its startup config.
+        const WindowStartupConfig windowConfig = windowConfigFactory ? windowConfigFactory() : WindowStartupConfig{};
 
-    const int startWidth = windowConfig.width > 0 ? windowConfig.width : width;
-    const int startHeight = windowConfig.height > 0 ? windowConfig.height : height;
+        const int startWidth = windowConfig.width > 0 ? windowConfig.width : width;
+        const int startHeight = windowConfig.height > 0 ? windowConfig.height : height;
 
-    m_window = std::make_unique<Window>(title, startWidth, startHeight, vsyncModeForPreset(frameRatePreset));
-    s_window = m_window.get();
-    s_renderer = &m_window->getRenderer();
+        m_window = std::make_unique<Window>(title, startWidth, startHeight, vsyncModeForPreset(frameRatePreset));
+        s_window = m_window.get();
+        s_renderer = &m_window->getRenderer();
 
-    if (windowConfig.borderless)
-        m_window->setBorderless(true);
+        if (windowConfig.borderless)
+            m_window->setBorderless(true);
 
-    m_window->show();
+        m_window->show();
 
-    // Establish the logical (design-resolution) canvas once, globally, so
-    // every state's rendering scales/letterboxes correctly regardless of
-    // the actual window size — not just inside BattleState.
-    s_renderer->setLogicalPresentation(width, height, Renderer::PresentationMode::Letterbox);
+        // Establish the logical (design-resolution) canvas once, globally, so
+        // every state's rendering scales/letterboxes correctly regardless of
+        // the actual window size — not just inside BattleState.
+        s_renderer->setLogicalPresentation(width, height, Renderer::PresentationMode::Letterbox);
 
-    m_sceneStack = std::make_unique<StateMachine<Scene>>();
-    s_sceneStack = m_sceneStack.get();
-    s_app = this;
+        m_sceneStack = std::make_unique<StateMachine<Scene>>();
+        s_sceneStack = m_sceneStack.get();
+        s_app = this;
 
-    if (initialSceneFactory)
-    {
-        std::unique_ptr<Scene> initialScene = initialSceneFactory();
-        if (!initialScene)
+        if (initialSceneFactory)
         {
-            throw std::runtime_error("Initial scene factory returned a null scene");
+            std::unique_ptr<Scene> initialScene = initialSceneFactory();
+            if (!initialScene)
+                throw std::runtime_error("Initial scene factory returned a null scene");
+            m_sceneStack->push(std::move(initialScene));
         }
-        m_sceneStack->push(std::move(initialScene));
+
+        s_appConstructionInProgress = false;
+    }
+    catch (...)
+    {
+        m_sceneStack.reset();
+        s_sceneStack = nullptr;
+        if (ttfInitialized)
+            FontManager::instance().clear();
+        s_renderer = nullptr;
+        s_window = nullptr;
+        m_window.reset();
+        s_app = nullptr;
+        if (ttfInitialized)
+            TTF_Quit();
+        if (sdlInitialized)
+            SDL_Quit();
+        s_appConstructionInProgress = false;
+        throw;
     }
 }
 
 App::~App()
 {
-    FontManager::instance().clear();
-
-    s_app = nullptr;
+    m_sceneStack.reset();
     s_sceneStack = nullptr;
+    FontManager::instance().clear();
     s_renderer = nullptr;
     s_window = nullptr;
+    m_window.reset();
+    s_app = nullptr;
+    s_appConstructionInProgress = false;
     TTF_Quit();
     SDL_Quit();
 }
@@ -248,11 +277,15 @@ void App::run()
         processEvents();
 
         // 2. Fixed timestep loop: For simulation, physics, and gameplay updates only.
-        while (accumulator >= m_fixedStep)
+        unsigned int fixedUpdates = 0;
+        while (accumulator >= m_fixedStep && fixedUpdates < kMaxFixedUpdatesPerFrame)
         {
             update(m_fixedStep);
             accumulator -= m_fixedStep;
+            ++fixedUpdates;
         }
+        if (fixedUpdates == kMaxFixedUpdatesPerFrame && accumulator >= m_fixedStep)
+            accumulator = std::fmod(accumulator, m_fixedStep);
 
         // 3. Render pass
         float alpha = accumulator / m_fixedStep;

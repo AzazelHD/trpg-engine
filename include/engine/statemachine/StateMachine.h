@@ -1,7 +1,9 @@
 #pragma once
-#include <stack>
+#include <deque>
+#include <exception>
 #include <memory>
-#include <vector>
+#include <stack>
+#include <stdexcept>
 #include <typeinfo>
 
 #include "engine/core/Log.h"
@@ -29,69 +31,46 @@ class StateMachine
 public:
     void push(std::unique_ptr<T> state)
     {
-        if (m_updating)
-        {
-            m_pendingOps.emplace_back(OpType::Push, std::move(state));
-            return;
-        }
-        applyPush(std::move(state));
+        enqueueOrApply(PendingOp{OpType::Push, std::move(state)});
     }
 
     void pop()
     {
-        if (m_updating)
-        {
-            m_pendingOps.emplace_back(OpType::Pop);
-            return;
-        }
-        applyPop();
+        enqueueOrApply(PendingOp{OpType::Pop});
     }
 
     void replace(std::unique_ptr<T> state)
     {
-        if (m_updating)
-        {
-            m_pendingOps.emplace_back(OpType::Replace, std::move(state));
-            return;
-        }
-        applyReplace(std::move(state));
+        enqueueOrApply(PendingOp{OpType::Replace, std::move(state)});
     }
 
     void update(float dt)
     {
-        if (m_states.empty())
+        if (m_states.empty() || m_deferringTransitions)
             return;
 
-        m_updating = true;
+        TransitionGuard guard(*this);
         m_states.top()->update(dt);
-        m_updating = false;
-
         applyPending();
     }
 
     void handleInput()
     {
-        if (m_states.empty())
+        if (m_states.empty() || m_deferringTransitions)
             return;
 
-        // Prevent re-entrant calls (safety).
-        if (m_updating)
-            return;
-
-        // Guard against self-destruction: just like update(), we set
-        // m_updating so that any push/pop/replace requested by the scene
-        // is deferred until after handleInput() returns.
-        m_updating = true;
+        TransitionGuard guard(*this);
         m_states.top()->handleInput();
-        m_updating = false;
-
         applyPending();
     }
 
     void render(float alpha) const
     {
-        if (!m_states.empty())
-            m_states.top()->render(alpha);
+        if (m_states.empty() || m_deferringTransitions)
+            return;
+
+        TransitionGuard guard(*const_cast<StateMachine *>(this));
+        m_states.top()->render(alpha);
     }
 
     bool isEmpty() const { return m_states.empty(); }
@@ -104,6 +83,8 @@ public:
     }
 
 private:
+    static constexpr std::size_t MaxTransitionsPerDrain = 1024;
+
     enum class OpType
     {
         Push,
@@ -119,6 +100,56 @@ private:
         explicit PendingOp(OpType t, std::unique_ptr<T> s = nullptr)
             : type(t), state(std::move(s)) {}
     };
+
+    class TransitionGuard
+    {
+    public:
+        explicit TransitionGuard(StateMachine &machine)
+            : m_machine(machine), m_uncaughtExceptions(std::uncaught_exceptions())
+        {
+            m_machine.m_deferringTransitions = true;
+        }
+
+        ~TransitionGuard()
+        {
+            if (std::uncaught_exceptions() > m_uncaughtExceptions)
+                m_machine.m_pendingOps.clear();
+            m_machine.m_deferringTransitions = false;
+        }
+
+    private:
+        StateMachine &m_machine;
+        int m_uncaughtExceptions;
+    };
+
+    void enqueueOrApply(PendingOp op)
+    {
+        if (m_deferringTransitions)
+        {
+            m_pendingOps.push_back(std::move(op));
+            return;
+        }
+
+        TransitionGuard guard(*this);
+        applyOp(std::move(op));
+        applyPending();
+    }
+
+    void applyOp(PendingOp op)
+    {
+        switch (op.type)
+        {
+        case OpType::Push:
+            applyPush(std::move(op.state));
+            break;
+        case OpType::Pop:
+            applyPop();
+            break;
+        case OpType::Replace:
+            applyReplace(std::move(op.state));
+            break;
+        }
+    }
 
     void logTransition([[maybe_unused]] const char *op, [[maybe_unused]] const T *state, bool isReplace = false)
     {
@@ -167,25 +198,20 @@ private:
 
     void applyPending()
     {
-        for (auto &op : m_pendingOps)
+        std::size_t transitions = 0;
+        while (!m_pendingOps.empty())
         {
-            switch (op.type)
-            {
-            case OpType::Push:
-                applyPush(std::move(op.state));
-                break;
-            case OpType::Pop:
-                applyPop();
-                break;
-            case OpType::Replace:
-                applyReplace(std::move(op.state));
-                break;
-            }
+            if (transitions == MaxTransitionsPerDrain)
+                throw std::runtime_error("StateMachine exceeded the transition limit");
+
+            PendingOp op = std::move(m_pendingOps.front());
+            m_pendingOps.pop_front();
+            applyOp(std::move(op));
+            ++transitions;
         }
-        m_pendingOps.clear();
     }
 
     std::stack<std::unique_ptr<T>> m_states;
-    std::vector<PendingOp> m_pendingOps;
-    bool m_updating = false;
+    mutable std::deque<PendingOp> m_pendingOps;
+    mutable bool m_deferringTransitions = false;
 };

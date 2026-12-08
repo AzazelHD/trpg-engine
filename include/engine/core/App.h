@@ -65,6 +65,7 @@ class App
 {
 public:
     static constexpr float kDefaultFixedStepSeconds = 1.0f / 60.0f;
+    static constexpr unsigned int kMaxFixedUpdatesPerFrame = 5;
     static constexpr FrameRatePreset kDefaultFrameRatePreset = FrameRatePreset::Fps60;
 
     using SceneFactory = std::function<std::unique_ptr<Scene>()>;

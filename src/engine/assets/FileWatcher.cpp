@@ -1,71 +1,167 @@
 #include "engine/assets/FileWatcher.h"
+#include "engine/core/Log.h"
+
 #include <algorithm>
+#include <string>
+#include <system_error>
 
-// ----------------------------------------------------------------------------
-// Helpers — path normalisation
-// ----------------------------------------------------------------------------
-
-// Normalise to absolute canonical path when possible; fall back to absolute
-// path for paths that do not yet exist (e.g. watching a file before it is created).
-static std::filesystem::path normalisePath(const std::filesystem::path &p)
+namespace
 {
-    std::error_code ec;
-    auto canonical = std::filesystem::canonical(p, ec);
-    if (!ec)
-        return canonical;
-    return std::filesystem::weakly_canonical(p);
+    std::filesystem::path normalisePath(const std::filesystem::path &path)
+    {
+        std::error_code ec;
+        const auto canonical = std::filesystem::canonical(path, ec);
+        if (!ec)
+            return canonical;
+
+        const auto weaklyCanonical = std::filesystem::weakly_canonical(path, ec);
+        if (!ec)
+            return weaklyCanonical;
+
+        const std::string message = ec.message();
+        const std::string pathText = path.string();
+        LOG_ERROR("FileWatcher", "Could not normalize '%s': %s", pathText.c_str(), message.c_str());
+
+        const auto absolute = std::filesystem::absolute(path, ec);
+        if (!ec)
+            return absolute.lexically_normal();
+        return path.lexically_normal();
+    }
+
+    std::chrono::milliseconds clampDebounce(std::chrono::milliseconds debounce)
+    {
+        return debounce < std::chrono::milliseconds{0}
+                   ? std::chrono::milliseconds{0}
+                   : debounce;
+    }
+
+    void logFilesystemError(
+        const char *operation,
+        const std::filesystem::path &path,
+        const std::error_code &error)
+    {
+        const std::string pathText = path.string();
+        const std::string message = error.message();
+        LOG_ERROR("FileWatcher", "%s failed for '%s': %s", operation, pathText.c_str(), message.c_str());
+    }
+
+    bool collectDirectory(
+        const std::filesystem::path &directory,
+        bool recursive,
+        std::unordered_map<std::filesystem::path, std::filesystem::file_time_type> &snapshot)
+    {
+        std::error_code ec;
+        if (!std::filesystem::exists(directory, ec))
+        {
+            if (ec)
+                logFilesystemError("Checking directory", directory, ec);
+            return !ec;
+        }
+
+        if (recursive)
+        {
+            std::filesystem::recursive_directory_iterator iter(directory, ec);
+            if (ec)
+            {
+                logFilesystemError("Opening directory", directory, ec);
+                return false;
+            }
+
+            const std::filesystem::recursive_directory_iterator end;
+            while (iter != end)
+            {
+                const auto entryPath = iter->path();
+                const bool regular = iter->is_regular_file(ec);
+                if (ec)
+                {
+                    logFilesystemError("Inspecting entry", entryPath, ec);
+                    return false;
+                }
+                if (regular)
+                {
+                    const auto time = iter->last_write_time(ec);
+                    if (ec)
+                    {
+                        logFilesystemError("Reading modification time", entryPath, ec);
+                        return false;
+                    }
+                    snapshot.emplace(entryPath, time);
+                }
+
+                iter.increment(ec);
+                if (ec)
+                {
+                    logFilesystemError("Iterating directory", directory, ec);
+                    return false;
+                }
+            }
+        }
+        else
+        {
+            std::filesystem::directory_iterator iter(directory, ec);
+            if (ec)
+            {
+                logFilesystemError("Opening directory", directory, ec);
+                return false;
+            }
+
+            const std::filesystem::directory_iterator end;
+            while (iter != end)
+            {
+                const auto entryPath = iter->path();
+                const bool regular = iter->is_regular_file(ec);
+                if (ec)
+                {
+                    logFilesystemError("Inspecting entry", entryPath, ec);
+                    return false;
+                }
+                if (regular)
+                {
+                    const auto time = iter->last_write_time(ec);
+                    if (ec)
+                    {
+                        logFilesystemError("Reading modification time", entryPath, ec);
+                        return false;
+                    }
+                    snapshot.emplace(entryPath, time);
+                }
+
+                iter.increment(ec);
+                if (ec)
+                {
+                    logFilesystemError("Iterating directory", directory, ec);
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
 }
 
-static std::chrono::milliseconds clampDebounce(std::chrono::milliseconds debounce)
-{
-    return debounce < std::chrono::milliseconds{0}
-               ? std::chrono::milliseconds{0}
-               : debounce;
-}
-
-// ----------------------------------------------------------------------------
-// Constructors
-// ----------------------------------------------------------------------------
-
-// Default-construct with the built-in debounce value.
 FileWatcher::FileWatcher() = default;
 
-// Store the provided debounce interval; clamp negative values to zero.
 FileWatcher::FileWatcher(std::chrono::milliseconds debounce)
     : m_debounce(clampDebounce(debounce))
 {
 }
 
-// ----------------------------------------------------------------------------
-// Registration
-// ----------------------------------------------------------------------------
-
-// Record the file path and snapshot its current write timestamp so poll()
-// can detect future changes by comparing against it.
-// NOTE: if the file does not yet exist, it is registered without a timestamp;
-// poll() will fire Added when it first appears. Removed will not fire for a
-// file that never existed before the first poll().
 void FileWatcher::watchFile(const std::filesystem::path &filePath)
 {
     const auto normalised = normalisePath(filePath);
-
     for (const auto &entry : m_entries)
         if (entry.path == normalised)
             return;
 
     WatchEntry entry;
     entry.path = normalised;
-    entry.isDirectory = false;
-    snapshotFile(entry);
+    (void)snapshotFile(entry);
     m_entries.push_back(std::move(entry));
 }
 
-// Record the directory path and snapshot write timestamps of all files inside it.
-// When recursive is true, descend into subdirectories as well.
 void FileWatcher::watchDirectory(const std::filesystem::path &directoryPath, bool recursive)
 {
     const auto normalised = normalisePath(directoryPath);
-
     for (const auto &entry : m_entries)
         if (entry.path == normalised)
             return;
@@ -74,54 +170,39 @@ void FileWatcher::watchDirectory(const std::filesystem::path &directoryPath, boo
     entry.path = normalised;
     entry.isDirectory = true;
     entry.recursive = recursive;
-    snapshotDirectory(entry);
+    (void)snapshotDirectory(entry);
     m_entries.push_back(std::move(entry));
 }
 
-// Remove the entry matching path from the watch list so it is no longer polled.
 void FileWatcher::unwatch(const std::filesystem::path &path)
 {
     const auto normalised = normalisePath(path);
     m_entries.erase(
         std::remove_if(m_entries.begin(), m_entries.end(),
-                       [&normalised](const WatchEntry &e)
-                       { return e.path == normalised; }),
+                       [&normalised](const WatchEntry &entry)
+                       { return entry.path == normalised; }),
         m_entries.end());
 }
 
-// ----------------------------------------------------------------------------
-// Configuration
-// ----------------------------------------------------------------------------
-
-// Store the callback that will be invoked when poll() detects a stable change.
 void FileWatcher::setChangeCallback(ChangeCallback callback)
 {
     m_changeCallback = std::move(callback);
 }
 
-// Update the minimum quiet period required before a change event is emitted.
 void FileWatcher::setDebounce(std::chrono::milliseconds debounce)
 {
     m_debounce = clampDebounce(debounce);
 }
 
-// Return the current debounce interval.
 std::chrono::milliseconds FileWatcher::getDebounce() const
 {
     return m_debounce;
 }
 
-// ----------------------------------------------------------------------------
-// Polling
-// ----------------------------------------------------------------------------
-
-// Iterate all watched paths and collect changes safely.
 void FileWatcher::poll()
 {
     const auto now = std::chrono::steady_clock::now();
-
     std::vector<PendingEvent> pendingEvents;
-    pendingEvents.reserve(32);
 
     for (auto &entry : m_entries)
     {
@@ -131,225 +212,171 @@ void FileWatcher::poll()
             pollFileEntry(entry, now, pendingEvents);
     }
 
+    for (auto &entry : m_entries)
+    {
+        for (auto pending = entry.pendingChanges.begin(); pending != entry.pendingChanges.end();)
+        {
+            if (now - pending->second.lastObservedChange >= m_debounce)
+            {
+                pendingEvents.push_back({pending->first, pending->second.type});
+                pending = entry.pendingChanges.erase(pending);
+            }
+            else
+                ++pending;
+        }
+    }
+
     if (m_changeCallback)
     {
-        for (const auto &e : pendingEvents)
-            m_changeCallback(e.path, e.type);
+        for (const auto &event : pendingEvents)
+            m_changeCallback(event.path, event.type);
     }
 }
 
-// Remove all watch entries and reset internal state.
 void FileWatcher::clear()
 {
     m_entries.clear();
 }
 
-// ----------------------------------------------------------------------------
-// Snapshot helpers
-// ----------------------------------------------------------------------------
-
-void FileWatcher::snapshotFile(WatchEntry &entry) const
+bool FileWatcher::snapshotFile(WatchEntry &entry) const
 {
     std::error_code ec;
+    const bool exists = std::filesystem::exists(entry.path, ec);
+    if (ec)
+    {
+        logFilesystemError("Checking file", entry.path, ec);
+        return false;
+    }
+    if (!exists)
+        return true;
+
     const auto time = std::filesystem::last_write_time(entry.path, ec);
-    if (!ec)
-        entry.fileTimestamps[entry.path] = time;
+    if (ec)
+    {
+        logFilesystemError("Reading modification time", entry.path, ec);
+        return false;
+    }
+
+    entry.fileTimestamps.emplace(entry.path, time);
+    return true;
 }
 
-void FileWatcher::snapshotDirectory(WatchEntry &entry) const
+bool FileWatcher::snapshotDirectory(WatchEntry &entry) const
 {
-    std::error_code ec;
+    std::unordered_map<std::filesystem::path, std::filesystem::file_time_type> snapshot;
+    if (!collectDirectory(entry.path, entry.recursive, snapshot))
+        return false;
 
-    auto snapshot = [&](auto &iter)
-    {
-        for (const auto &de : iter)
-        {
-            if (de.is_regular_file(ec))
-            {
-                const auto time = de.last_write_time(ec);
-                if (!ec)
-                    entry.fileTimestamps[de.path()] = time;
-            }
-        }
-    };
+    entry.fileTimestamps = std::move(snapshot);
+    return true;
+}
 
-    if (entry.recursive)
+void FileWatcher::recordChange(
+    WatchEntry &entry,
+    const std::filesystem::path &path,
+    ChangeType type,
+    std::chrono::steady_clock::time_point now)
+{
+    const auto pending = entry.pendingChanges.find(path);
+    if (pending == entry.pendingChanges.end())
     {
-        auto iter = std::filesystem::recursive_directory_iterator(entry.path, ec);
-        if (!ec)
-            snapshot(iter);
+        entry.pendingChanges.emplace(path, WatchEntry::PendingChange{type, now});
+        return;
     }
+
+    auto &change = pending->second;
+    if (change.type == ChangeType::Added && type == ChangeType::Removed)
+    {
+        entry.pendingChanges.erase(pending);
+        return;
+    }
+    if (change.type == ChangeType::Added)
+        change.type = ChangeType::Added;
+    else if (change.type == ChangeType::Removed && type == ChangeType::Added)
+        change.type = ChangeType::Modified;
     else
-    {
-        auto iter = std::filesystem::directory_iterator(entry.path, ec);
-        if (!ec)
-            snapshot(iter);
-    }
+        change.type = type;
+
+    change.lastObservedChange = now;
 }
-
-// ----------------------------------------------------------------------------
-// Helpers
-// ----------------------------------------------------------------------------
-
-bool FileWatcher::isDebounceReady(
-    std::chrono::steady_clock::time_point lastNotification,
-    std::chrono::steady_clock::time_point now) const
-{
-    return (now - lastNotification) >= m_debounce;
-}
-
-// ----------------------------------------------------------------------------
-// File polling
-// ----------------------------------------------------------------------------
 
 void FileWatcher::pollFileEntry(
     WatchEntry &entry,
     std::chrono::steady_clock::time_point now,
-    std::vector<PendingEvent> &pendingEvents)
+    std::vector<PendingEvent> &)
 {
     std::error_code ec;
     const bool exists = std::filesystem::exists(entry.path, ec);
-
-    const auto trackedIt = entry.fileTimestamps.find(entry.path);
-    const bool wasTracked = trackedIt != entry.fileTimestamps.end();
-
-    if (!exists && wasTracked)
+    if (ec)
     {
-        if (isDebounceReady(entry.lastNotification, now))
+        logFilesystemError("Checking file", entry.path, ec);
+        return;
+    }
+
+    const auto tracked = entry.fileTimestamps.find(entry.path);
+    const bool wasTracked = tracked != entry.fileTimestamps.end();
+    if (!exists)
+    {
+        if (wasTracked)
         {
-            entry.fileTimestamps.erase(entry.path);
-            entry.lastNotification = now;
-            pendingEvents.push_back({entry.path, ChangeType::Removed});
+            entry.fileTimestamps.erase(tracked);
+            recordChange(entry, entry.path, ChangeType::Removed, now);
         }
         return;
     }
 
-    if (exists && !wasTracked)
+    const auto currentTime = std::filesystem::last_write_time(entry.path, ec);
+    if (ec)
     {
-        if (isDebounceReady(entry.lastNotification, now))
-        {
-            const auto time = std::filesystem::last_write_time(entry.path, ec);
-            if (!ec)
-            {
-                entry.fileTimestamps[entry.path] = time;
-                entry.lastNotification = now;
-                pendingEvents.push_back({entry.path, ChangeType::Added});
-            }
-        }
+        logFilesystemError("Reading modification time", entry.path, ec);
         return;
     }
 
-    if (exists && wasTracked)
+    if (!wasTracked)
     {
-        const auto currentTime = std::filesystem::last_write_time(entry.path, ec);
-        if (!ec && currentTime != trackedIt->second)
-        {
-            if (isDebounceReady(entry.lastNotification, now))
-            {
-                trackedIt->second = currentTime;
-                entry.lastNotification = now;
-                pendingEvents.push_back({entry.path, ChangeType::Modified});
-            }
-        }
+        entry.fileTimestamps.emplace(entry.path, currentTime);
+        recordChange(entry, entry.path, ChangeType::Added, now);
+    }
+    else if (tracked->second != currentTime)
+    {
+        tracked->second = currentTime;
+        recordChange(entry, entry.path, ChangeType::Modified, now);
     }
 }
-
-// ----------------------------------------------------------------------------
-// Directory polling
-// ----------------------------------------------------------------------------
 
 void FileWatcher::pollDirectoryEntry(
     WatchEntry &entry,
     std::chrono::steady_clock::time_point now,
-    std::vector<PendingEvent> &pendingEvents)
+    std::vector<PendingEvent> &)
 {
-    std::error_code ec;
-
-    if (!std::filesystem::exists(entry.path, ec) || ec)
-    {
-        for (auto it = entry.fileTimestamps.begin(); it != entry.fileTimestamps.end();)
-        {
-            auto &lastNotif = entry.fileLastNotifications[it->first];
-            if (isDebounceReady(lastNotif, now))
-            {
-                pendingEvents.push_back({it->first, ChangeType::Removed});
-                entry.fileLastNotifications.erase(it->first);
-                it = entry.fileTimestamps.erase(it);
-            }
-            else
-                ++it;
-        }
-        return;
-    }
-
     std::unordered_map<std::filesystem::path, std::filesystem::file_time_type> current;
-
-    auto collect = [&](auto &iter)
-    {
-        for (const auto &de : iter)
-        {
-            if (de.is_regular_file(ec))
-            {
-                const auto time = de.last_write_time(ec);
-                if (!ec)
-                    current[de.path()] = time;
-            }
-        }
-    };
-
-    if (entry.recursive)
-    {
-        auto iter = std::filesystem::recursive_directory_iterator(entry.path, ec);
-        if (!ec)
-            collect(iter);
-    }
-    else
-    {
-        auto iter = std::filesystem::directory_iterator(entry.path, ec);
-        if (!ec)
-            collect(iter);
-    }
+    if (!collectDirectory(entry.path, entry.recursive, current))
+        return;
 
     for (const auto &[path, currentTime] : current)
     {
-        auto &lastNotif = entry.fileLastNotifications[path];
-        const auto it = entry.fileTimestamps.find(path);
-
-        if (it == entry.fileTimestamps.end())
+        const auto tracked = entry.fileTimestamps.find(path);
+        if (tracked == entry.fileTimestamps.end())
         {
-            if (isDebounceReady(lastNotif, now))
-            {
-                entry.fileTimestamps[path] = currentTime;
-                lastNotif = now;
-                pendingEvents.push_back({path, ChangeType::Added});
-            }
+            entry.fileTimestamps.emplace(path, currentTime);
+            recordChange(entry, path, ChangeType::Added, now);
         }
-        else if (it->second != currentTime)
+        else if (tracked->second != currentTime)
         {
-            if (isDebounceReady(lastNotif, now))
-            {
-                it->second = currentTime;
-                lastNotif = now;
-                pendingEvents.push_back({path, ChangeType::Modified});
-            }
+            tracked->second = currentTime;
+            recordChange(entry, path, ChangeType::Modified, now);
         }
     }
 
-    for (auto it = entry.fileTimestamps.begin(); it != entry.fileTimestamps.end();)
+    for (auto tracked = entry.fileTimestamps.begin(); tracked != entry.fileTimestamps.end();)
     {
-        if (current.count(it->first) == 0)
+        if (current.find(tracked->first) == current.end())
         {
-            auto &lastNotif = entry.fileLastNotifications[it->first];
-            if (isDebounceReady(lastNotif, now))
-            {
-                pendingEvents.push_back({it->first, ChangeType::Removed});
-                entry.fileLastNotifications.erase(it->first);
-                it = entry.fileTimestamps.erase(it);
-            }
-            else
-                ++it;
+            const auto path = tracked->first;
+            tracked = entry.fileTimestamps.erase(tracked);
+            recordChange(entry, path, ChangeType::Removed, now);
         }
         else
-            ++it;
+            ++tracked;
     }
 }

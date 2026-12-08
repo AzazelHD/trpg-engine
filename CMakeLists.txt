@@ -13,6 +13,8 @@ find_package(SDL3_image CONFIG REQUIRED)
 find_package(SDL3_mixer CONFIG REQUIRED)
 find_package(SDL3_ttf CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(tinyxml2 CONFIG REQUIRED)
+find_package(ZLIB REQUIRED)
 
 # =========================
 # Engine library
@@ -75,6 +77,8 @@ target_link_libraries(engine
         SDL3_mixer::SDL3_mixer
         SDL3_ttf::SDL3_ttf
         nlohmann_json::nlohmann_json
+        tinyxml2::tinyxml2
+        ZLIB::ZLIB
 )
 
 target_compile_features(engine PUBLIC cxx_std_20)
@@ -149,4 +153,21 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_compile_features(engine_tests PRIVATE cxx_std_20)
     target_compile_options(engine_tests PRIVATE /W4 /WX)
     add_test(NAME engine_tests COMMAND engine_tests)
+    add_executable(engine_audit_tests tests/EngineAuditTests.cpp)
+    target_link_libraries(engine_audit_tests PRIVATE engine)
+    target_compile_features(engine_audit_tests PRIVATE cxx_std_20)
+    target_compile_options(engine_audit_tests PRIVATE /W4 /WX)
+    add_test(NAME engine_audit_baseline COMMAND engine_audit_tests)
+    add_test(NAME engine_audit_camera_zoom COMMAND engine_audit_tests camera-zoom)
+    add_test(NAME engine_audit_camera_scale COMMAND engine_audit_tests camera-scale)
+    add_test(NAME engine_audit_camera_input_validation COMMAND engine_audit_tests camera-input-validation)
+    add_test(NAME engine_audit_rotation_270 COMMAND engine_audit_tests rotation-270)
+    add_test(NAME engine_audit_fractional_rotation COMMAND engine_audit_tests fractional-rotation)
+    add_test(NAME engine_audit_scene_enter_transition COMMAND engine_audit_tests scene-enter-transition)
+    add_test(NAME engine_audit_scene_render_transition COMMAND engine_audit_tests scene-render-transition)
+    add_test(NAME engine_audit_focus_lifetime COMMAND engine_audit_tests focus-lifetime)
+    add_test(NAME engine_audit_watcher_debounce COMMAND engine_audit_tests watcher-debounce)
+    add_test(NAME engine_audit_watcher_coalescing COMMAND engine_audit_tests watcher-coalescing)
+    add_test(NAME engine_audit_input_focus_loss COMMAND engine_audit_tests input-focus-loss)
+    add_test(NAME engine_audit_app_fixed_step_validation COMMAND engine_audit_tests app-fixed-step-validation)
 endif()

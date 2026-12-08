@@ -27,7 +27,8 @@ The engine must stay gameplay-agnostic. Game-specific rules, scene behavior, AI,
 
 ### Input (`include/engine/input`)
 
-- `Input`: singleton polling SDL events and exposing down/pressed/released queries.
+- `Input`: singleton polling SDL events and exposing keyboard and mouse-button
+  state. Focus loss clears held inputs and emits per-frame release events.
 - `KeyCode`, `GamepadCode`: stable game-facing key vocabulary.
 
 ### Math (`include/engine/math`)
@@ -51,10 +52,25 @@ and `getMapBoundsMargin` returns `Vec2f`. Replace a scalar margin `p` with
 `Vec2f{p, p}` to retain the previous symmetric behavior; the axes can now be
 configured independently.
 
+Font loading migration: replace `FontManager::loadAll(renderer)` with
+`FontManager::loadAll(renderer, configuration)`. Supply one path and point size
+per `FontRole` through `FontConfiguration`; the engine no longer assumes a
+game-owned font asset path. Use `reload(renderer, configuration)` for an
+explicit retry or replacement.
+
+`Camera::screenToTile` applies the inverse zoom and render scale. Non-finite or
+out-of-range transforms log a warning and return `{0, 0}` because the existing
+public API has no failure-result type.
+
 ### Scene and state flow (`include/engine/scene`, `include/engine/statemachine`)
 
 - `Scene`: base lifecycle contract (`onEnter`, `handleInput`, `update`, `render`, `onExit`).
-- `StateMachine<T>`: deferred push/pop/replace stack operations to prevent re-entrant state mutations.
+- `StateMachine<T>`: push/pop/replace stack; mutations are deferred during
+  callbacks and processed iteratively at safe points after input/update. A
+  transition requested during rendering waits for the next input/update safe
+  point. Requests from `onEnter`/`onExit` are queued rather than applied
+  recursively. See the [implementation audit](../development/IMPLEMENTATION_GUIDE.md)
+  for remaining lifecycle and exception-test limits.
 
 ### UI primitives and layout (`include/engine/ui`)
 
@@ -103,6 +119,11 @@ configured independently.
   covering `TiledJsonLoader` and property decoding, with fixtures in
   `tests/data/`. Built only when the engine is the top-level CMake project and
   registered with CTest.
+- `engine_audit_tests` (`tests/EngineAuditTests.cpp`): focused baseline checks
+  for camera transforms and input, scene transitions, focus lifetime, file
+  watching, and fixed-step validation. CTest registers the baseline and named
+  regression cases. Together with `engine_tests`, these provide focused
+  regression coverage, not exhaustive engine validation.
 
 ## Runtime Flow
 
@@ -128,11 +149,20 @@ Rules:
 
 - Build target: `engine` (static library).
 - Export alias: `TRPG::engine`.
-- Install/export package config generated via CMake for consumer `find_package(TRPGEngine)` flows.
-- Dependencies currently linked through vcpkg: SDL3 family and `nlohmann_json`.
+- CMake generates both build-tree and install-tree target exports and the
+  `TRPGEngineConfig.cmake` package configuration for `find_package(TRPGEngine)`.
+  The configuration declares dependencies on SDL3, SDL3_image, SDL3_mixer,
+  SDL3_ttf, and nlohmann_json. SDL3 and SDL3_image are public link
+  dependencies; the remaining three are private link dependencies.
+- The game Debug build verifies build-tree consumption; the game Release build
+  verifies install-tree consumption. Repeat both consumer checks after public
+  API or packaging changes.
 
 ## Current Known Gaps
 
-1. Automated tests cover only `TiledJsonLoader` and property decoding; other modules have none.
+1. Automated coverage is focused on loader behavior and selected audit
+   regressions; it is not a substitute for broad UI/rendering review or
+   real-device visual testing.
 2. Hot reload integration depends on consumer-side wiring patterns.
-3. Some debug/release behavior expectations rely on convention and should be codified by tests.
+3. Some debug/release behavior expectations rely on convention and should be
+   codified by tests.

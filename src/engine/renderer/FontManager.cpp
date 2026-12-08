@@ -6,26 +6,10 @@
 #include "engine/core/Log.h"
 
 #include <cmath>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
-
-namespace
-{
-    struct FontSpec
-    {
-        FontRole role;
-        const char *path;
-        float size;
-    };
-
-    constexpr FontSpec kFontTable[] = {
-        {FontRole::Body, "assets/fonts/PixeloidSans.ttf", 24.0f},
-        {FontRole::Heading, "assets/fonts/PixeloidSans.ttf", 32.0f},
-        {FontRole::Title, "assets/fonts/PixeloidSans.ttf", 72.0f},
-        {FontRole::Placeholder, "assets/fonts/PixeloidSans.ttf", 40.0f},
-    };
-}
 
 // Dynamic font cache implementation.
 // Each font is owned by FontManager.
@@ -40,31 +24,57 @@ FontManager &FontManager::instance()
     return manager;
 }
 
-void FontManager::loadAll(Renderer *renderer)
+bool FontManager::loadAll(Renderer *renderer, const FontConfiguration &configuration)
 {
-    if (m_loaded || renderer == nullptr)
-        return;
+    return m_loaded || loadRoles(renderer, configuration);
+}
 
-    for (const FontSpec &spec : kFontTable)
+bool FontManager::reload(Renderer *renderer, const FontConfiguration &configuration)
+{
+    return loadRoles(renderer, configuration);
+}
+
+bool FontManager::loadRoles(Renderer *renderer, const FontConfiguration &configuration)
+{
+    if (renderer == nullptr)
     {
-        const std::size_t index = static_cast<std::size_t>(spec.role);
+        LOG_ERROR("FontManager", "Cannot load role fonts without a renderer");
+        return false;
+    }
 
-        Font *font = renderer->loadFont(spec.path, spec.size);
+    std::array<std::unique_ptr<Font>, static_cast<std::size_t>(FontRole::Count)> loaded;
+    for (std::size_t index = 0; index < configuration.size(); ++index)
+    {
+        const FontRoleConfig &spec = configuration[index];
+        if (spec.filePath.empty() || !std::isfinite(spec.pointSize) || spec.pointSize <= 0.0f)
+        {
+            LOG_ERROR("FontManager", "Invalid configuration for font role %zu", index);
+            return false;
+        }
 
-        if (font == nullptr)
+        loaded[index].reset(renderer->loadFont(spec.filePath.c_str(), spec.pointSize));
+
+        if (!loaded[index])
         {
             LOG_ERROR(
                 "FontManager",
-                "Failed to load font for role %d: %s (size %.0f)",
-                static_cast<int>(spec.role),
-                spec.path,
-                spec.size);
+                "Failed to load font for role %zu: %s (size %.2f)",
+                index,
+                spec.filePath.c_str(),
+                spec.pointSize);
+            return false;
         }
+    }
 
-        m_fonts[index] = font;
+    m_ownedFonts.reserve(m_ownedFonts.size() + loaded.size());
+    for (std::size_t index = 0; index < loaded.size(); ++index)
+    {
+        m_fonts[index] = loaded[index].get();
+        m_ownedFonts.push_back(std::move(loaded[index]));
     }
 
     m_loaded = true;
+    return true;
 }
 
 Font *FontManager::get(FontRole role) const
@@ -82,16 +92,14 @@ Font *FontManager::getSized(
     const std::string &filePath,
     float size)
 {
-    if (renderer == nullptr ||
-        filePath.empty() ||
-        !std::isfinite(size) ||
-        size <= 0.0f)
+    if (renderer == nullptr || filePath.empty() || !std::isfinite(size) || size <= 0.0f)
     {
+        LOG_ERROR("FontManager", "Invalid dynamic font request for '%s' (size %.2f)", filePath.c_str(), size);
         return nullptr;
     }
 
     // Reuse a font if this exact path and size have already been requested.
-    if (m_dynamicCache != nullptr)
+    if (m_dynamicCache)
     {
         const auto pathIt = m_dynamicCache->fonts.find(filePath);
 
@@ -106,9 +114,9 @@ Font *FontManager::getSized(
     }
 
     // Load only when no matching cached font exists.
-    Font *font = renderer->loadFont(filePath.c_str(), size);
+    std::unique_ptr<Font> font(renderer->loadFont(filePath.c_str(), size));
 
-    if (font == nullptr)
+    if (!font)
     {
         LOG_ERROR(
             "FontManager",
@@ -119,12 +127,15 @@ Font *FontManager::getSized(
         return nullptr;
     }
 
-    if (m_dynamicCache == nullptr)
-        m_dynamicCache = new DynamicFontCache();
+    if (!m_dynamicCache)
+        m_dynamicCache = std::make_unique<DynamicFontCache>();
 
-    m_dynamicCache->fonts[filePath].emplace_back(size, font);
+    m_ownedFonts.reserve(m_ownedFonts.size() + 1);
+    Font *result = font.get();
+    m_dynamicCache->fonts[filePath].emplace_back(size, result);
+    m_ownedFonts.push_back(std::move(font));
 
-    return font;
+    return result;
 }
 
 FontManager::~FontManager()
@@ -134,28 +145,8 @@ FontManager::~FontManager()
 
 void FontManager::clear()
 {
-    // Release predefined role fonts.
-    for (Font *&font : m_fonts)
-    {
-        delete font;
-        font = nullptr;
-    }
-
-    // Release dynamically sized fonts.
-    if (m_dynamicCache != nullptr)
-    {
-        for (auto &pathEntry : m_dynamicCache->fonts)
-        {
-            for (auto &fontEntry : pathEntry.second)
-            {
-                delete fontEntry.second;
-                fontEntry.second = nullptr;
-            }
-        }
-
-        delete m_dynamicCache;
-        m_dynamicCache = nullptr;
-    }
-
+    m_fonts.fill(nullptr);
+    m_dynamicCache.reset();
+    m_ownedFonts.clear();
     m_loaded = false;
 }

@@ -93,7 +93,7 @@ static void testLoaderMinimal()
         CHECK(empty->type == LayerType::Tile);
         CHECK_EQ(empty->width, 2);
         CHECK_EQ(empty->height, 2);
-        CHECK(empty->tiles.empty());
+        CHECK_EQ(empty->tiles, (std::vector<std::uint32_t>{0, 0, 0, 0}));
     }
 
     const TileLayerData *spawns = map.findLayer("spawns");
@@ -199,6 +199,96 @@ static void testLoaderErrors()
     err.clear();
     CHECK(!TiledJsonLoader{}.tryLoadFromFile(fixtureDir() / "bad_layer_entry.tmj", map, err));
     CHECK(err.find("Layer entry must be an object") != std::string::npos);
+
+    map.width = 42;
+    err.clear();
+    CHECK(!TiledJsonLoader{}.tryLoadFromFile(fixtureDir() / "missing_tile_data.tmj", map, err));
+    CHECK(err.find("Tile layer data is required") != std::string::npos);
+    CHECK_EQ(map.width, 42);
+}
+
+static void testAdvancedLoading()
+{
+    TileMapData map;
+    std::string err;
+    if (!TiledJsonLoader{}.tryLoadFromFile(fixtureDir() / "advanced.tmj", map, err))
+    {
+        std::cout << "advanced: " << err << "\n";
+        CHECK(false);
+        return;
+    }
+    CHECK_EQ(map.tilesets.size(), std::size_t{1});
+    CHECK_EQ(map.orientation, std::string("isometric"));
+    CHECK_EQ(map.className, std::string("World"));
+    CHECK(findProperty(map.properties, "note") != nullptr);
+    if (const auto *property = findProperty(map.properties, "note"))
+        CHECK_EQ(std::get<std::string>(property->value), std::string("hello"));
+    CHECK_EQ(map.tilesets[0].name, std::string("Rock & Stone"));
+    CHECK_EQ(map.tilesets[0].className, std::string("Land"));
+    CHECK_EQ(map.tilesets[0].resolvedImagePath, (fixtureDir() / "art" / "rock&stone.png").lexically_normal().string());
+    CHECK(findProperty(map.tilesets[0].properties, "note") != nullptr);
+    const auto *stats = findProperty(map.tilesets[0].properties, "stats");
+    CHECK(stats != nullptr);
+    if (stats)
+    {
+        CHECK_EQ(stats->propertyType, std::string("Stats"));
+        CHECK(std::get<std::string>(stats->value).find("\"hp\"") != std::string::npos);
+    }
+    CHECK(findProperty(map.tilesets[0].tileProperties[0], "cost") != nullptr);
+    CHECK(map.tileTypeId("Rock & Stone") != kNoTileType);
+    const auto *encoded = map.findLayer("encoded");
+    CHECK(encoded != nullptr);
+    if (encoded && encoded->tiles.size() == 2)
+    {
+        CHECK_EQ(encoded->tiles[0], std::uint32_t{1});
+        CHECK_EQ(encoded->tiles[1], std::uint32_t{0x80000000u});
+    }
+    else
+        CHECK(false);
+    const auto *group = map.findLayer("nested");
+    CHECK(group != nullptr && group->type == LayerType::Group);
+    if (group)
+    {
+        CHECK_EQ(group->className, std::string("Region"));
+        CHECK(findProperty(group->properties, "enabled") != nullptr);
+    }
+    const auto *objects = map.findLayer("objects");
+    CHECK(objects != nullptr);
+    if (objects && !objects->objects.empty())
+    {
+        CHECK_EQ(objects->objects[0].gid, std::uint32_t{0x80000001u});
+        CHECK(objects->objects[0].width == 12.f && objects->objects[0].height == 8.f);
+        CHECK(objects->objects[0].rotation == 45.f && !objects->objects[0].visible);
+        CHECK(findProperty(objects->objects[0].properties, "weight") != nullptr);
+    }
+    const auto *image = map.findLayer("backdrop");
+    CHECK(image != nullptr && image->type == LayerType::Image);
+    if (image)
+        CHECK_EQ(image->resolvedImagePath, (fixtureDir() / "images" / "back.png").lexically_normal().string());
+    const auto *gzip = map.findLayer("gzip");
+    CHECK(gzip != nullptr && gzip->tiles == std::vector<std::uint32_t>{0x10000002u});
+    const auto *plain = map.findLayer("plain");
+    CHECK(plain != nullptr && plain->tiles == std::vector<std::uint32_t>{0x20000001u});
+    const auto *csv = map.findLayer("csv");
+    CHECK(csv != nullptr && csv->tiles == std::vector<std::uint32_t>{0x10000001u});
+    CHECK_EQ(map.tileTypeForGlobalTileId(0x10000001u), map.tileTypeId("Rock & Stone"));
+}
+
+static void testRejectInfiniteWithoutMutation()
+{
+    TileMapData map;
+    map.width = 42;
+    std::string err;
+    CHECK(!TiledJsonLoader{}.tryLoadFromFile(fixtureDir() / "infinite.tmj", map, err));
+    CHECK(!err.empty());
+    CHECK_EQ(map.width, 42);
+    for (const char *name : {"invalid_compression.tmj", "invalid_layer.tmj", "invalid_object.tmj", "unsupported_animation.tmj"})
+    {
+        err.clear();
+        CHECK(!TiledJsonLoader{}.tryLoadFromFile(fixtureDir() / name, map, err));
+        CHECK(!err.empty());
+        CHECK_EQ(map.width, 42);
+    }
 }
 
 static void testTileMapData()
@@ -231,7 +321,7 @@ static void testTileMapData()
     props.push_back(TileProperty{.id = PropertyId::SpawnPoint, .value = 2.5f});
     props.push_back(TileProperty{.id = PropertyId::Unknown, .value = std::string("tag")});
 
-    CHECK(findProperty(props, "Solid") == nullptr); // string lookup intentionally unsupported
+    CHECK(findProperty(props, "Solid") == nullptr);
 
     CHECK(std::holds_alternative<bool>(props[0].value));
     CHECK(std::get<bool>(props[0].value));
@@ -264,6 +354,8 @@ int main()
     testLoaderExternalTileset();
     testLoaderTileTypes();
     testLoaderErrors();
+    testAdvancedLoading();
+    testRejectInfiniteWithoutMutation();
     testTileMapData();
     testPropertyRegistry();
 

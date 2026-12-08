@@ -2,7 +2,17 @@
 
 namespace
 {
-    constexpr std::uint32_t kTiledFlipFlagsMask = 0xE0000000u;
+    const TileLayerData *findNested(const std::vector<TileLayerData> &layers, std::string_view name) noexcept
+    {
+        for (const auto &layer : layers)
+        {
+            if (layer.name == name)
+                return &layer;
+            if (const auto *child = findNested(layer.children, name))
+                return child;
+        }
+        return nullptr;
+    }
 }
 
 // [x]: Reset map state for reuse before loading a new Tiled map.
@@ -17,6 +27,8 @@ void TileMapData::clear() noexcept
     layers.clear();
     properties.clear();
     tileTypeNames.clear();
+    orientation = "orthogonal";
+    className.clear();
 }
 
 // [x]: True if map has no usable data.
@@ -28,12 +40,7 @@ bool TileMapData::isEmpty() const noexcept
 // [x]: Find layer by name (linear search, no ownership transfer).
 const TileLayerData *TileMapData::findLayer(std::string_view layerName) const noexcept
 {
-    for (const auto &layer : layers)
-    {
-        if (layer.name == layerName)
-            return &layer;
-    }
-    return nullptr;
+    return findNested(layers, layerName);
 }
 
 TileTypeId TileMapData::tileTypeId(std::string_view tileTypeName) const noexcept
@@ -61,7 +68,7 @@ std::string_view TileMapData::tileTypeName(TileTypeId tileTypeId) const noexcept
 
 TileTypeId TileMapData::tileTypeForGlobalTileId(std::uint32_t globalTileId) const noexcept
 {
-    const std::uint32_t normalizedGlobalTileId = globalTileId & ~kTiledFlipFlagsMask;
+    const std::uint32_t normalizedGlobalTileId = tiledTileId(globalTileId);
     if (normalizedGlobalTileId == 0)
         return kNoTileType;
 
@@ -89,9 +96,8 @@ TileTypeId TileMapData::tileTypeForGlobalTileId(std::uint32_t globalTileId) cons
 const TileProperty *
 findProperty(const std::vector<TileProperty> &props, std::string_view name) noexcept
 {
-    (void)props;
-    (void)name;
-
-    // Runtime properties are currently ID-based, so string lookup is unsupported.
+    for (const auto &property : props)
+        if (property.name == name)
+            return &property;
     return nullptr;
 }

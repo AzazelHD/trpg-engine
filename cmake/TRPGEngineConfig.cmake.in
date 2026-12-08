@@ -7,6 +7,8 @@ find_dependency(SDL3_image CONFIG REQUIRED)
 find_dependency(SDL3_mixer CONFIG REQUIRED)
 find_dependency(SDL3_ttf CONFIG REQUIRED)
 find_dependency(nlohmann_json CONFIG REQUIRED)
+find_dependency(tinyxml2 CONFIG REQUIRED)
+find_dependency(ZLIB REQUIRED)
 
 include("${CMAKE_CURRENT_LIST_DIR}/TRPGEngineTargets.cmake")
 
